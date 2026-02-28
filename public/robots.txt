@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://domaintracex.dapplesoft.com/sitemap.xml

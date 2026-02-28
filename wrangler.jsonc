@@ -1,0 +1,9 @@
+{
+  "name": "domaintracex",
+  "compatibility_date": "2024-09-23",
+  "assets": {
+    "directory": "./out",
+    "binding": "ASSETS"
+  },
+  "main": "worker.js"
+}
