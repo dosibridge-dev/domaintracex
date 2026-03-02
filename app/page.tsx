@@ -7,7 +7,7 @@ import { format, differenceInYears, differenceInMonths, differenceInDays, addYea
 import { cn } from '@/lib/utils';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { GoogleGenAI, Type } from "@google/genai";
+// No external AI dependency — WHOIS data is fetched via RDAP (free, no API key needed)
 
 // --- Helper Functions ---
 
@@ -834,7 +834,7 @@ export default function DomainTraceX() {
           return { error: true, ip: targetIp, org: "Unknown (API Error)" };
         });
 
-      // 3. WHOIS/RDAP (Using Gemini with Google Search for accurate data)
+      // 3. WHOIS/RDAP — using free public RDAP bootstrap API (no API key required)
       let whoisData = {
         registrar: "N/A",
         createdDate: new Date().toISOString(),
@@ -843,42 +843,49 @@ export default function DomainTraceX() {
       };
 
       try {
-        const apiKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY;
-        if (apiKey) {
-          const ai = new GoogleGenAI({ apiKey });
-          const whoisResponse = await ai.models.generateContent({
-            model: "gemini-3-flash-preview",
-            contents: `Find the official WHOIS/registration details for the domain: ${query}. 
-            I need the:
-            1. Registration Date (ISO format)
-            2. Expiry Date (ISO format)
-            3. Registrar Name
-            4. Registrant Organization (if public)
-            
-            Return ONLY a JSON object with these keys: createdDate, expiryDate, registrar, organization.`,
-            config: {
-              responseMimeType: "application/json",
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  createdDate: { type: Type.STRING },
-                  expiryDate: { type: Type.STRING },
-                  registrar: { type: Type.STRING },
-                  organization: { type: Type.STRING },
-                },
-                required: ["createdDate", "expiryDate", "registrar"]
-              }
+        // rdap.org is a public RDAP bootstrap that auto-routes to the correct registry
+        const rdapRes = await fetch(`https://rdap.org/domain/${query}`, {
+          headers: { 'Accept': 'application/rdap+json' }
+        });
+
+        if (rdapRes.ok) {
+          const rdap = await rdapRes.json();
+
+          // Extract dates from events array
+          const events: Array<{ eventAction: string; eventDate: string }> = rdap.events ?? [];
+          const getDate = (action: string) =>
+            events.find(e => e.eventAction === action)?.eventDate ?? "N/A";
+
+          const createdDate = getDate("registration");
+          const expiryDate  = getDate("expiration");
+
+          // Extract registrar name from entities
+          const entities: any[] = rdap.entities ?? [];
+          let registrar = "N/A";
+          let organization = "Private";
+
+          for (const entity of entities) {
+            const roles: string[] = entity.roles ?? [];
+
+            if (roles.includes("registrar")) {
+              // vcardArray[1] is an array of vCard property arrays; fn = formatted name
+              const vcard: any[][] = entity.vcardArray?.[1] ?? [];
+              const fn = vcard.find((p: any[]) => p[0] === "fn");
+              if (fn) registrar = fn[3] as string;
             }
-          });
-          
-          if (whoisResponse.text) {
-            whoisData = JSON.parse(whoisResponse.text);
+
+            if (roles.includes("registrant")) {
+              const vcard: any[][] = entity.vcardArray?.[1] ?? [];
+              const org = vcard.find((p: any[]) => p[0] === "org");
+              if (org) organization = org[3] as string;
+            }
           }
-        } else {
-          console.warn("Gemini API key is missing. Using fallback WHOIS data.");
+
+          whoisData = { registrar, createdDate, expiryDate, organization };
         }
       } catch (e) {
-        console.error("Failed to fetch/parse WHOIS data from Gemini", e);
+        console.error("Failed to fetch RDAP data:", e);
+        // whoisData stays at safe defaults — UI will show "N/A" gracefully
       }
 
       const [dnsResults, ipInfo] = await Promise.all([
