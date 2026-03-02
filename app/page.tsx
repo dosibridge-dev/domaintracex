@@ -802,7 +802,10 @@ export default function DomainTraceX() {
       const dnsPromises = dnsTypes.map(type =>
         fetch(`https://cloudflare-dns.com/dns-query?name=${query}&type=${type}`, {
           headers: { 'Accept': 'application/dns-json' }
-        }).then(res => res.json())
+        }).then(res => res.json()).catch(e => {
+          console.error(`DNS fetch error for ${type}:`, e);
+          return { Answer: [] };
+        })
       );
 
       // 2. IP Info (Using ipapi.co)
@@ -811,44 +814,27 @@ export default function DomainTraceX() {
       const isIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(query);
 
       if (!isIp) {
-        const aRecord = await fetch(`https://cloudflare-dns.com/dns-query?name=${query}&type=A`, {
-          headers: { 'Accept': 'application/dns-json' }
-        }).then(res => res.json());
-        if (aRecord.Answer && aRecord.Answer.length > 0) {
-          targetIp = aRecord.Answer[0].data;
+        try {
+          const aRecord = await fetch(`https://cloudflare-dns.com/dns-query?name=${query}&type=A`, {
+            headers: { 'Accept': 'application/dns-json' }
+          }).then(res => res.json());
+          if (aRecord.Answer && aRecord.Answer.length > 0) {
+            targetIp = aRecord.Answer[0].data;
+          }
+        } catch (e) {
+          console.error("Failed to resolve IP for domain:", e);
         }
       }
 
-      const ipInfoPromise = fetch(`https://ipapi.co/${targetIp}/json/`).then(res => res.json());
+      // Use a fallback for IP info if it fails (e.g. CORS or rate limit)
+      const ipInfoPromise = fetch(`https://ipapi.co/${targetIp}/json/`)
+        .then(res => res.json())
+        .catch(e => {
+          console.error("IP API error:", e);
+          return { error: true, ip: targetIp, org: "Unknown (API Error)" };
+        });
 
       // 3. WHOIS/RDAP (Using Gemini with Google Search for accurate data)
-      const ai = new GoogleGenAI({ apiKey: process.env.NEXT_PUBLIC_GEMINI_API_KEY || '' });
-      const whoisResponse = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: `Find the official WHOIS/registration details for the domain: ${query}. 
-        I need the:
-        1. Registration Date (ISO format)
-        2. Expiry Date (ISO format)
-        3. Registrar Name
-        4. Registrant Organization (if public)
-        
-        Return ONLY a JSON object with these keys: createdDate, expiryDate, registrar, organization.`,
-        config: {
-          tools: [{ googleSearch: {} }],
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              createdDate: { type: Type.STRING },
-              expiryDate: { type: Type.STRING },
-              registrar: { type: Type.STRING },
-              organization: { type: Type.STRING },
-            },
-            required: ["createdDate", "expiryDate", "registrar"]
-          }
-        }
-      });
-
       let whoisData = {
         registrar: "N/A",
         createdDate: new Date().toISOString(),
@@ -857,11 +843,42 @@ export default function DomainTraceX() {
       };
 
       try {
-        if (whoisResponse.text) {
-          whoisData = JSON.parse(whoisResponse.text);
+        const apiKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY;
+        if (apiKey) {
+          const ai = new GoogleGenAI({ apiKey });
+          const whoisResponse = await ai.models.generateContent({
+            model: "gemini-3-flash-preview",
+            contents: `Find the official WHOIS/registration details for the domain: ${query}. 
+            I need the:
+            1. Registration Date (ISO format)
+            2. Expiry Date (ISO format)
+            3. Registrar Name
+            4. Registrant Organization (if public)
+            
+            Return ONLY a JSON object with these keys: createdDate, expiryDate, registrar, organization.`,
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  createdDate: { type: Type.STRING },
+                  expiryDate: { type: Type.STRING },
+                  registrar: { type: Type.STRING },
+                  organization: { type: Type.STRING },
+                },
+                required: ["createdDate", "expiryDate", "registrar"]
+              }
+            }
+          });
+          
+          if (whoisResponse.text) {
+            whoisData = JSON.parse(whoisResponse.text);
+          }
+        } else {
+          console.warn("Gemini API key is missing. Using fallback WHOIS data.");
         }
       } catch (e) {
-        console.error("Failed to parse WHOIS data from Gemini", e);
+        console.error("Failed to fetch/parse WHOIS data from Gemini", e);
       }
 
       const [dnsResults, ipInfo] = await Promise.all([
